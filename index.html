@@ -1,0 +1,516 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8" />
+<title>VR 좌/우 분리 + 방사형 스왑(1분 주기)</title>
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<style>
+  html,body{margin:0;height:100%;background:#000;overflow:hidden;font-family:system-ui,-apple-system,Segoe UI,Roboto,Noto Sans,sans-serif}
+  #ui{
+    position:fixed;left:10px;top:10px;z-index:30;display:flex;gap:10px;flex-wrap:wrap;align-items:center;
+    background:rgba(20,20,20,.78);color:#eee;border-radius:12px;padding:10px 12px;backdrop-filter:blur(6px)
+  }
+  #ui label{font-size:13px;opacity:.95}
+  button,input[type="file"],select{
+    background:#2a2a2a;color:#fff;border:1px solid #444;border-radius:8px;padding:6px 10px;cursor:pointer
+  }
+  button:hover,input[type="file"]:hover,select:hover{background:#333}
+  canvas{display:block; touch-action: none;}
+  #hint{position:fixed;right:10px;top:10px;color:#9ecbff;background:rgba(0,20,50,.6);padding:8px 10px;border-radius:10px;font-size:12px}
+  .kbd{padding:0 6px;background:#111;border:1px solid #333;border-radius:6px}
+</style>
+</head>
+<body>
+  <div id="ui">
+    <label>비디오: <input id="fileVideo" type="file" accept="video/*" /></label>
+    <button id="play">재생/일시정지 (A/Trigger)</button>
+
+    <label>좌안 처리:
+      <select id="leftMode">
+        <option value="none">원본</option>
+        <option value="gray">전체 흑백</option>
+        <option value="t1">틴트 1</option>
+        <option value="t2">틴트 2</option>
+        <option value="t3">틴트 3</option>
+        <option value="t4">틴트 4</option>
+        <option value="t5">틴트 5</option>
+        <option value="t6">틴트 6</option>
+        <option value="t7">틴트 7</option>
+        <option value="t8">틴트 8</option>
+        <option value="t9">틴트 9</option>
+        <option value="t10">틴트 10</option>
+      </select>
+    </label>
+
+    <label>우안 처리:
+      <select id="rightMode">
+        <option value="none">원본</option>
+        <option value="gray">전체 흑백</option>
+        <option value="t1">틴트 1</option>
+        <option value="t2">틴트 2</option>
+        <option value="t3">틴트 3</option>
+        <option value="t4">틴트 4</option>
+        <option value="t5">틴트 5</option>
+        <option value="t6">틴트 6</option>
+        <option value="t7">틴트 7</option>
+        <option value="t8">틴트 8</option>
+        <option value="t9">틴트 9</option>
+        <option value="t10">틴트 10</option>
+      </select>
+    </label>
+
+    <label>형태:
+      <select id="shape">
+        <option value="flat">직사각형</option>
+        <option value="curved">커브드</option>
+      </select>
+    </label>
+    <label>거리(m):
+      <select id="dist">
+        <option>1.5</option>
+        <option selected>2.0</option>
+        <option>2.5</option>
+        <option>3.0</option>
+      </select>
+    </label>
+    <label>너비(m):
+      <select id="width">
+        <option>1.6</option>
+        <option selected>2.0</option>
+        <option>2.4</option>
+        <option>3.0</option>
+      </select>
+    </label>
+    <label>미리보기(PC):
+      <select id="previewMode">
+        <option value="single">단일</option>
+        <option value="split" selected>좌/우 분할</option>
+      </select>
+    </label>
+    <button id="swapLR">좌/우 스왑 (Y)</button>
+  </div>
+  <div id="hint">
+    <div><span class="kbd">X</span>: 좌안 모드 순환, <span class="kbd">Y</span>: 좌/우 스왑</div>
+    <div><span class="kbd">A</span>/<span class="kbd">Trigger</span>: 재생/일시정지, <span class="kbd">B</span>: 우안 모드 순환</div>
+    <div>Thumbstick ↑/↓: 거리, ←/→: 너비, Grip: 커브드/평면 토글</div>
+    <div>자동 스왑: 재생 후 1분 대기 → 1분 방사형 전환 → 1분 휴식 → 반복</div>
+  </div>
+
+  <script type="module">
+    import * as THREE from "https://unpkg.com/three@0.160.0/build/three.module.js";
+    import { VRButton } from "https://unpkg.com/three@0.160.0/examples/jsm/webxr/VRButton.js";
+
+    // ---- Renderer / Scene / Camera ----
+    const renderer = new THREE.WebGLRenderer({antialias:true, alpha:false});
+    renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+    renderer.xr.enabled = true;
+    document.body.appendChild(renderer.domElement);
+    document.body.appendChild(VRButton.createButton(renderer));
+    const scene = new THREE.Scene();
+    const camera = new THREE.PerspectiveCamera(70, innerWidth/innerHeight, 0.1, 100);
+    camera.position.set(0, 1.6, 0);
+    scene.add(camera);
+    onResize();
+    window.addEventListener('resize', onResize);
+    function onResize(){ renderer.setSize(innerWidth, innerHeight); camera.aspect = innerWidth/innerHeight; camera.updateProjectionMatrix(); }
+
+    // ---- Video texture ----
+    const video = document.createElement('video');
+    video.playsInline = true; video.loop = true; video.muted = true; video.crossOrigin='anonymous';
+    const videoTex = new THREE.VideoTexture(video);
+    videoTex.colorSpace = THREE.SRGBColorSpace;
+
+    // placeholder
+    const ph = document.createElement('canvas'); ph.width=1920; ph.height=1080;
+    const g = ph.getContext('2d');
+    g.fillStyle="#0f1f35"; g.fillRect(0,0,1920,1080);
+    g.fillStyle="#cfe8ff"; g.font="72px system-ui"; g.textAlign="center"; g.textBaseline="middle";
+    g.fillText("Upload a video", 960, 540);
+    const phTex = new THREE.CanvasTexture(ph); phTex.colorSpace = THREE.SRGBColorSpace;
+
+    let sourceTex = phTex;
+
+    // ---- Tint palette ----
+    const palette = [
+      new THREE.Color(0xff4d4d), // t1
+      new THREE.Color(0x4dd2ff), // t2
+      new THREE.Color(0xff66ff), // t3
+      new THREE.Color(0xffc04d), // t4
+      new THREE.Color(0x80ff80), // t5
+      new THREE.Color(0x7d7dff), // t6
+      new THREE.Color(0xffff66), // t7
+      new THREE.Color(0x66ffcc), // t8
+      new THREE.Color(0xff99cc), // t9
+      new THREE.Color(0xb380ff), // t10
+    ];
+
+    // ---- Swap scheduler (초 단위) ----
+    const swapCfg = {
+      initialDelay: 60,   // 1분 후 시작
+      swapDuration: 60,   // 1분에 걸쳐 방사형 전환
+      restDuration: 60,   // 1분 휴식
+      enabled: true,
+      feather: 0.02,      // 가장자리 부드럽게
+      center: new THREE.Vector2(0.5, 0.5),
+    };
+
+    // 재생 누른 시간 누적(일시정지 시 정지)
+    let playAccum = 0; // seconds
+    let lastTick = null;
+
+    function updatePlayAccum(now){
+      if(sourceTex && sourceTex.isVideoTexture && !video.paused){
+        if(lastTick==null) lastTick = now;
+        const dt = (now - lastTick) / 1000;
+        playAccum += dt;
+        lastTick = now;
+      } else {
+        lastTick = null;
+      }
+    }
+
+    // ---- Shader with per-eye radial blend ----
+    const mat = new THREE.ShaderMaterial({
+      uniforms:{
+        map:{value: sourceTex},
+        // blending uniforms
+        blendActive:{value:0},            // 0: off, 1: on
+        modeFrom:{value:0},               // 0 none, 1 gray, 2 tint
+        modeTo:{value:0},
+        tintFrom:{value:new THREE.Color(1,1,1)},
+        tintTo:{value:new THREE.Color(1,1,1)},
+        progress:{value:0.0},             // 0..1
+        center:{value:new THREE.Vector2(0.5,0.5)},
+        feather:{value:0.02},             // soft edge
+      },
+      vertexShader:`
+        varying vec2 vUv;
+        void main(){
+          vUv = uv;
+          gl_Position = projectionMatrix*modelViewMatrix*vec4(position,1.0);
+        }
+      `,
+      fragmentShader:`
+        precision highp float;
+        uniform sampler2D map;
+        uniform int blendActive;
+        uniform int modeFrom, modeTo;
+        uniform vec3 tintFrom, tintTo;
+        uniform float progress;
+        uniform vec2 center;
+        uniform float feather;
+        varying vec2 vUv;
+
+        vec3 applyMode(vec3 rgb, int mode, vec3 tint){
+          if(mode==0){
+            return rgb;
+          }else if(mode==1){
+            float g = dot(rgb, vec3(0.299,0.587,0.114));
+            return vec3(g);
+          }else{
+            float g = dot(rgb, vec3(0.299,0.587,0.114));
+            return g * tint;
+          }
+        }
+
+        void main(){
+          vec4 base = texture2D(map, vUv);
+          vec3 colFrom = applyMode(base.rgb, modeFrom, tintFrom);
+          vec3 colTo   = applyMode(base.rgb, modeTo,   tintTo);
+
+          if(blendActive==1){
+            // normalize radius to [0,1] from center to farthest corner
+            float maxR = length(vec2(0.5,0.5));
+            float r = length(vUv - center) / maxR;
+            float t = clamp(progress, 0.0, 1.0);
+            float edge = smoothstep(t - feather, t + feather, r);
+            vec3 col = mix(colTo, colFrom, edge); // inside: To, outside: From
+            gl_FragColor = vec4(col, 1.0);
+          }else{
+            gl_FragColor = vec4(colTo, 1.0);
+          }
+        }
+      `,
+      transparent:false
+    });
+
+    // ---- Panel build / placement ----
+    const state = { dist:2.0, width:2.0, shape:"flat" };
+    let panelMesh;
+    buildPanel();
+    placePanel();
+
+    function buildPanel(){
+      if(panelMesh){
+        scene.remove(panelMesh);
+        panelMesh.geometry.dispose();
+      }
+      const aspect = 16/9;
+      const panelW = state.width;
+      const panelH = panelW / aspect;
+
+      let geo;
+      if(state.shape==="flat"){
+        geo = new THREE.PlaneGeometry(panelW, panelH, 1, 1);
+      }else{
+        const segX=96, segY=54;
+        geo = new THREE.PlaneGeometry(panelW, panelH, segX, segY);
+        const radius = state.width * 1.2;
+        const pos = geo.attributes.position;
+        for(let i=0;i<pos.count;i++){
+          const x = pos.getX(i);
+          const y = pos.getY(i);
+          const theta = x / radius;
+          const nx = Math.sin(theta)*radius;
+          const nz = radius - Math.cos(theta)*radius;
+          pos.setXYZ(i, nx, y, -nz);
+        }
+        pos.needsUpdate = true;
+        geo.computeVertexNormals();
+      }
+      panelMesh = new THREE.Mesh(geo, mat);
+      attachPerEyeHandler(panelMesh); // 새로 생성될 때마다 per-eye 핸들러 연결
+      scene.add(panelMesh);
+    }
+
+    function placePanel(){
+      const fwd = new THREE.Vector3(0,0,-1).applyQuaternion(camera.quaternion);
+      panelMesh.position.copy(camera.position).add(fwd.multiplyScalar(state.dist));
+      panelMesh.quaternion.copy(camera.quaternion);
+    }
+
+    // ---- UI ----
+    const $ = id=>document.getElementById(id);
+    $('fileVideo').addEventListener('change', e=>{
+      const f=e.target.files?.[0]; if(!f) return;
+      const url=URL.createObjectURL(f);
+      video.src=url;
+      video.onloadedmetadata=()=>{
+        sourceTex = new THREE.VideoTexture(video);
+        sourceTex.colorSpace = THREE.SRGBColorSpace;
+        mat.uniforms.map.value = sourceTex;
+        $('play').click();
+      };
+    });
+    $('play').onclick = async ()=>{
+      if(sourceTex && sourceTex.isVideoTexture && !video.paused){ video.pause(); }
+      else { if(sourceTex && sourceTex.isVideoTexture) await video.play().catch(()=>{}); }
+    };
+    $('shape').onchange = ()=>{ state.shape = $('shape').value; buildPanel(); };
+    $('dist').onchange  = ()=>{ state.dist = parseFloat($('dist').value); };
+    $('width').onchange = ()=>{ state.width = parseFloat($('width').value); buildPanel(); };
+    $('swapLR').onclick = swapLeftRight;
+
+    document.addEventListener('keydown', (e)=>{
+      if(e.key==='F1'){ e.preventDefault(); const ui=document.getElementById('ui'); ui.style.display = (ui.style.display==='none'?'flex':'none'); }
+    });
+
+    function getChoice(val){
+      if(val==="none") return {mode:0, tint:new THREE.Color(1,1,1)};
+      if(val==="gray") return {mode:1, tint:new THREE.Color(1,1,1)};
+      const idx = Math.max(1, Math.min(10, parseInt(val.substring(1),10))) - 1;
+      return {mode:2, tint: palette[idx]};
+    }
+    function cycleSelect(id){
+      const el=$(id);
+      el.selectedIndex = (el.selectedIndex+1) % el.options.length;
+    }
+    function swapLeftRight(){
+      const l=$('leftMode'), r=$('rightMode');
+      const tmp = l.value; l.value = r.value; r.value = tmp;
+    }
+
+    // ---- Swap timeline helpers ----
+    function getSwapState(){
+      if(!swapCfg.enabled) return {inSwap:false, swapped:false, progress:0};
+      if(playAccum < swapCfg.initialDelay) return {inSwap:false, swapped:false, progress:0};
+      const t2 = playAccum - swapCfg.initialDelay;
+      const phaseLen = swapCfg.swapDuration + swapCfg.restDuration;
+      const phaseTime = t2 % phaseLen;
+      const inSwap = phaseTime < swapCfg.swapDuration;
+      const finishedSwaps = Math.floor(t2 / phaseLen) + (inSwap ? 0 : 1);
+      const swapped = (finishedSwaps % 2) === 1; // 스왑이 홀수 번 완료되었으면 스왑 상태
+      const progress = inSwap ? (phaseTime / swapCfg.swapDuration) : 1.0;
+      return {inSwap, swapped, progress};
+    }
+    function mapForEye(isLeft, swapped, leftSel, rightSel){
+      // swapped=false: (L->leftSel, R->rightSel), true: 반대로
+      if(!swapped){
+        return isLeft ? getChoice(leftSel) : getChoice(rightSel);
+      }else{
+        return isLeft ? getChoice(rightSel) : getChoice(leftSel);
+      }
+    }
+
+    // ---- Per-eye handler ----
+    function attachPerEyeHandler(mesh){
+      mesh.onBeforeRender = (renderer, scn, cam)=>{
+        const xrCam = renderer.xr.getCamera();
+        const leftSel  = $('leftMode').value;
+        const rightSel = $('rightMode').value;
+        const sched = getSwapState();
+
+        mat.uniforms.center.value.copy(swapCfg.center);
+        mat.uniforms.feather.value = swapCfg.feather;
+
+        if (renderer.xr.isPresenting && xrCam && xrCam.isArrayCamera && xrCam.cameras.length >= 2) {
+          const isLeftEye  = (cam === xrCam.cameras[0]);
+
+          if(sched.inSwap){
+            const from = mapForEye(isLeftEye,  sched.swapped, leftSel, rightSel);      // 현재 상태
+            const to   = mapForEye(isLeftEye, !sched.swapped, leftSel, rightSel);      // 목표 상태
+            mat.uniforms.blendActive.value = 1;
+            mat.uniforms.modeFrom.value = from.mode;
+            mat.uniforms.modeTo.value   = to.mode;
+            mat.uniforms.tintFrom.value.copy(from.tint);
+            mat.uniforms.tintTo.value.copy(to.tint);
+            mat.uniforms.progress.value = sched.progress;
+          }else{
+            const cur = mapForEye(isLeftEye,  sched.swapped, leftSel, rightSel);
+            mat.uniforms.blendActive.value = 0;
+            mat.uniforms.modeTo.value = cur.mode;
+            mat.uniforms.tintTo.value.copy(cur.tint);
+          }
+        } else {
+          // 비VR은 렌더 루프에서 분할 프리뷰가 처리됨
+        }
+      };
+    }
+
+    // ---- PC용 좌/우 분할 미리보기 ----
+    function renderSplitPreview(){
+      const w = renderer.domElement.width;
+      const h = renderer.domElement.height;
+      renderer.setScissorTest(true);
+      const leftSel  = $('leftMode').value;
+      const rightSel = $('rightMode').value;
+      const sched = getSwapState();
+      mat.uniforms.center.value.copy(swapCfg.center);
+      mat.uniforms.feather.value = swapCfg.feather;
+
+      // Left half
+      renderer.setViewport(0, 0, w/2, h);
+      renderer.setScissor(0, 0, w/2, h);
+      if(sched.inSwap){
+        const from = mapForEye(true,  sched.swapped, leftSel, rightSel);
+        const to   = mapForEye(true, !sched.swapped, leftSel, rightSel);
+        mat.uniforms.blendActive.value = 1;
+        mat.uniforms.modeFrom.value = from.mode;
+        mat.uniforms.modeTo.value   = to.mode;
+        mat.uniforms.tintFrom.value.copy(from.tint);
+        mat.uniforms.tintTo.value.copy(to.tint);
+        mat.uniforms.progress.value = sched.progress;
+      }else{
+        const cur = mapForEye(true,  sched.swapped, leftSel, rightSel);
+        mat.uniforms.blendActive.value = 0;
+        mat.uniforms.modeTo.value = cur.mode;
+        mat.uniforms.tintTo.value.copy(cur.tint);
+      }
+      renderer.render(scene, camera);
+
+      // Right half
+      renderer.setViewport(w/2, 0, w/2, h);
+      renderer.setScissor(w/2, 0, w/2, h);
+      if(sched.inSwap){
+        const from = mapForEye(false,  sched.swapped, leftSel, rightSel);
+        const to   = mapForEye(false, !sched.swapped, leftSel, rightSel);
+        mat.uniforms.blendActive.value = 1;
+        mat.uniforms.modeFrom.value = from.mode;
+        mat.uniforms.modeTo.value   = to.mode;
+        mat.uniforms.tintFrom.value.copy(from.tint);
+        mat.uniforms.tintTo.value.copy(to.tint);
+        mat.uniforms.progress.value = sched.progress;
+      }else{
+        const cur = mapForEye(false,  sched.swapped, leftSel, rightSel);
+        mat.uniforms.blendActive.value = 0;
+        mat.uniforms.modeTo.value = cur.mode;
+        mat.uniforms.tintTo.value.copy(cur.tint);
+      }
+      renderer.render(scene, camera);
+
+      renderer.setScissorTest(false);
+      renderer.setViewport(0,0,w,h);
+    }
+
+    // ---- WebXR Controller / Gamepad polling (기존 매핑 유지) ----
+    const buttonCache = new Map();
+    function handleXRControllers(){
+      const session = renderer.xr.getSession();
+      if(!session) return;
+      for (const src of session.inputSources){
+        if(!src.gamepad) continue;
+        const gp = src.gamepad;
+        const prev = buttonCache.get(src) || gp.buttons.map(()=>false);
+        for(let i=0;i<gp.buttons.length;i++){
+          const was = prev[i];
+          const is  = !!gp.buttons[i].pressed;
+          if(!was && is){ onButtonPress(src, i); }
+          prev[i] = is;
+        }
+        buttonCache.set(src, prev);
+        // axes: [x,y] (Quest thumbstick)
+        if(gp.axes && gp.axes.length>=2){
+          const ax = gp.axes[0], ay = gp.axes[1];
+          const dz = 0.25;
+          if(Math.abs(ay)>dz){
+            state.dist = THREE.MathUtils.clamp(state.dist - ay*0.02, 1.0, 4.0);
+          }
+          if(Math.abs(ax)>dz){
+            state.width = THREE.MathUtils.clamp(state.width + ax*0.02, 1.0, 4.0);
+            buildPanel();
+          }
+        }
+      }
+    }
+    function onButtonPress(src, idx){
+      const hand = src.handedness; // 'left' | 'right' | 'none'
+      // 0 trigger, 1 grip, 2 A/X, 3 B/Y
+      if(idx===0){ $('play').click(); }
+      else if(idx===1){ state.shape = (state.shape==='flat' ? 'curved' : 'flat'); $('shape').value = state.shape; buildPanel(); }
+      else if(idx===2){ if(hand==='left'){ cycleSelect('leftMode'); } else{ cycleSelect('rightMode'); } }
+      else if(idx===3){ if(hand==='left'){ swapLeftRight(); } else{ cycleSelect('rightMode'); } }
+    }
+
+    // ---- Render loop ----
+    renderer.setAnimationLoop(()=>{
+      const now = performance.now();
+      updatePlayAccum(now);
+
+      if(sourceTex && sourceTex.isVideoTexture && video.readyState>=2) sourceTex.needsUpdate = true;
+      placePanel();
+
+      if(renderer.xr.isPresenting){
+        handleXRControllers();
+        renderer.render(scene, camera);
+      }else{
+        const mode = document.getElementById('previewMode').value;
+        if(mode==='split') renderSplitPreview();
+        else {
+          // 단일 프리뷰: 좌안을 기준으로 현재 스케줄 상태 적용
+          const leftSel  = $('leftMode').value;
+          const rightSel = $('rightMode').value;
+          const sched = getSwapState();
+          mat.uniforms.center.value.copy(swapCfg.center);
+          mat.uniforms.feather.value = swapCfg.feather;
+          if(sched.inSwap){
+            const from = mapForEye(true,  sched.swapped, leftSel, rightSel);
+            const to   = mapForEye(true, !sched.swapped, leftSel, rightSel);
+            mat.uniforms.blendActive.value = 1;
+            mat.uniforms.modeFrom.value = from.mode;
+            mat.uniforms.modeTo.value   = to.mode;
+            mat.uniforms.tintFrom.value.copy(from.tint);
+            mat.uniforms.tintTo.value.copy(to.tint);
+            mat.uniforms.progress.value = sched.progress;
+          }else{
+            const cur = mapForEye(true,  sched.swapped, leftSel, rightSel);
+            mat.uniforms.blendActive.value = 0;
+            mat.uniforms.modeTo.value = cur.mode;
+            mat.uniforms.tintTo.value.copy(cur.tint);
+          }
+          renderer.render(scene, camera);
+        }
+      }
+    });
+  </script>
+</body>
+</html>
